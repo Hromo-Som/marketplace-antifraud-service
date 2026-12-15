@@ -1,0 +1,73 @@
+services:
+  antifraud-postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: antifraud_db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d antifraud_db"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - marketplace
+
+  antifraud-migrate:
+    build:
+      context: .
+    command: ["uv", "run", "alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@antifraud-postgres:5432/antifraud_db
+    depends_on:
+      antifraud-postgres:
+        condition: service_healthy
+    networks:
+      - marketplace
+
+  antifraud-service:
+    build:
+      context: .
+    command: ["uv", "run", "--no-sync", "python", "-m", "bin.api"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@antifraud-postgres:5432/antifraud_db
+    depends_on:
+      antifraud-postgres:
+        condition: service_healthy
+      antifraud-migrate:
+        condition: service_completed_successfully
+    networks:
+      - marketplace
+
+  antifraud-consumer:
+    build:
+      context: .
+    command: ["uv", "run", "--no-sync", "python", "-m", "bin.consumer"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@antifraud-postgres:5432/antifraud_db
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      KAFKA_TOPIC_ADS: ads
+      AD_SERVICE_URL: http://ad-service:8000
+      AUTH_SERVICE_URL: http://auth-service:8000
+      LMS_LLM_API_KEY: ${LMS_LLM_API_KEY:-}
+    depends_on:
+      antifraud-migrate:
+        condition: service_completed_successfully
+      redpanda:
+        condition: service_healthy
+      ad-service:
+        condition: service_started
+      auth-service:
+        condition: service_started
+    networks:
+      - marketplace
+
+networks:
+  marketplace:
+    name: marketplace
+    external: true
+
+volumes:
+  pgdata:
